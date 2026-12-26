@@ -760,7 +760,7 @@ pub(super) struct UdpSessionRingParts {
 
 pub(super) fn create_udp_session_rings() -> UdpSessionRingParts {
     let (session_recv_rx_socket, session_recv_tx_socket) =
-        RingSocket::pair(UDP_SESSION_QUEUE_CAPACITY);
+        RingSocket::pair(1024);
     let (session_send_rx_socket, session_send_tx_socket) =
         RingSocket::pair(UDP_SESSION_QUEUE_CAPACITY);
     let (session_recv_rx, _unused_session_recv_tx) = session_recv_rx_socket.split();
