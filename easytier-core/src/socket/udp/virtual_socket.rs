@@ -44,6 +44,10 @@ pub struct UdpSocketDatagram {
 pub trait VirtualUdpSocket: Send + Sync + 'static {
     fn local_addr(&self) -> std::io::Result<SocketAddr>;
 
+    fn allows_session_source(&self, _remote: SocketAddr) -> bool {
+        true
+    }
+
     fn socket_context(&self) -> SocketContext {
         SocketContext::default()
     }

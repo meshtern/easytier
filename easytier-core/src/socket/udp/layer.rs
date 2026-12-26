@@ -485,6 +485,9 @@ pub(super) async fn udp_session_layer_recv_task<S, R>(
         };
         let payload = datagram.payload;
         let remote_addr = datagram.remote_addr;
+        if !socket.allows_session_source(remote_addr) {
+            continue;
+        }
         let recv_meta = datagram.meta;
         if payload.len() > MAX_UDP_SESSION_DATAGRAM_SIZE {
             tracing::debug!(
