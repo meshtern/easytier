@@ -156,7 +156,7 @@ async fn lossy_udp_session_enqueue_preserves_reserved_capacity() {
     const RING_RESERVED_CAPACITY: usize = 4;
 
     let rings = create_udp_session_rings();
-    for _ in 0..UDP_SESSION_QUEUE_CAPACITY {
+    for _ in 0..UDP_SESSION_RECV_QUEUE_CAPACITY {
         assert!(dispatch_payload_to_session(
             &rings.session_recv_tx,
             BytesMut::from("lossy"),
@@ -165,11 +165,11 @@ async fn lossy_udp_session_enqueue_preserves_reserved_capacity() {
     }
     assert_eq!(
         drain_session_payloads(rings).await,
-        UDP_SESSION_QUEUE_CAPACITY - RING_RESERVED_CAPACITY
+        UDP_SESSION_RECV_QUEUE_CAPACITY - RING_RESERVED_CAPACITY
     );
 
     let rings = create_udp_session_rings();
-    for _ in 0..UDP_SESSION_QUEUE_CAPACITY {
+    for _ in 0..UDP_SESSION_RECV_QUEUE_CAPACITY {
         assert!(dispatch_payload_to_session(
             &rings.session_recv_tx,
             BytesMut::from("lossy"),
@@ -185,7 +185,7 @@ async fn lossy_udp_session_enqueue_preserves_reserved_capacity() {
     }
     assert_eq!(
         drain_session_payloads(rings).await,
-        UDP_SESSION_QUEUE_CAPACITY
+        UDP_SESSION_RECV_QUEUE_CAPACITY
     );
 }
 
@@ -214,7 +214,7 @@ async fn fec_udp_frames_preserve_control_queue_capacity() {
         let sessions = DashMap::new();
         let mut rings = create_udp_session_rings();
         sessions.insert(key, udp_session_registry_entry(&rings));
-        for _ in 0..UDP_SESSION_QUEUE_CAPACITY {
+        for _ in 0..UDP_SESSION_RECV_QUEUE_CAPACITY {
             assert!(
                 dispatch_data_packet(
                     &sessions,
@@ -243,7 +243,7 @@ async fn fec_udp_frames_preserve_control_queue_capacity() {
 
         let mut data_count = 0;
         let mut control_count = 0;
-        for _ in 0..UDP_SESSION_QUEUE_CAPACITY {
+        for _ in 0..UDP_SESSION_RECV_QUEUE_CAPACITY {
             let received =
                 tokio::time::timeout(Duration::from_secs(1), rings.session_recv_rx.next())
                     .await
@@ -257,7 +257,10 @@ async fn fec_udp_frames_preserve_control_queue_capacity() {
                 control_count += 1;
             }
         }
-        assert_eq!(data_count, UDP_SESSION_QUEUE_CAPACITY - RESERVED_CAPACITY);
+        assert_eq!(
+            data_count,
+            UDP_SESSION_RECV_QUEUE_CAPACITY - RESERVED_CAPACITY
+        );
         assert_eq!(control_count, RESERVED_CAPACITY);
     }
 }

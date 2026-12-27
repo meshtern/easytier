@@ -10,6 +10,7 @@ mod tests;
 const UDP_SESSION_RESEND_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
 const UDP_SESSION_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const UDP_SESSION_QUEUE_CAPACITY: usize = 128;
+const UDP_SESSION_RECV_QUEUE_CAPACITY: usize = 1024;
 
 pub use layer::{UdpSessionDialer, UdpSessionLayer};
 pub use listener::{UdpSessionAcceptKind, UdpSessionSocketListener, accept_udp_session};
