@@ -7,6 +7,10 @@ pub mod acl;
 pub mod api;
 #[cfg(feature = "core")]
 pub mod common;
+#[cfg(all(feature = "transport", not(feature = "core")))]
+pub mod common {
+    include!(concat!(env!("OUT_DIR"), "/common.rs"));
+}
 #[cfg(feature = "core")]
 pub mod core_config;
 #[cfg(feature = "core")]
@@ -27,9 +31,11 @@ pub mod web;
 #[cfg(feature = "core")]
 pub use utils::{CollectionExt, MessageModel, RepeatedMessageModel};
 
+#[cfg(any(feature = "core", not(feature = "transport")))]
 pub const DESCRIPTOR_POOL_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/file_descriptor_set.bin"));
 
+#[cfg(any(feature = "core", not(feature = "transport")))]
 pub const ALL_DESCRIPTOR_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/descriptors.bin"));
 

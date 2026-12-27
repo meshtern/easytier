@@ -1,15 +1,20 @@
+#[cfg(feature = "node")]
 pub(crate) mod compressor;
+#[cfg(feature = "node")]
 pub(crate) mod flow;
 mod hole_punch;
+#[cfg(feature = "node")]
 pub(crate) mod ip;
 pub mod stun;
 
+#[cfg(feature = "node")]
 pub(crate) use flow::FlowHash;
+#[cfg(feature = "node")]
 pub use flow::FlowKey;
 
-pub(crate) use hole_punch::{
-    HOLE_PUNCH_PACKET_BODY_LEN, hole_punch_packet_tid, new_hole_punch_packet,
-};
+#[cfg(any(feature = "node", test))]
+pub(crate) use hole_punch::hole_punch_packet_tid;
+pub(crate) use hole_punch::{HOLE_PUNCH_PACKET_BODY_LEN, new_hole_punch_packet};
 
 use bytes::Buf;
 use bytes::Bytes;
@@ -20,6 +25,7 @@ use zerocopy::FromBytes;
 use zerocopy::FromZeroes;
 use zerocopy::byteorder::*;
 
+#[cfg(feature = "node")]
 use crate::peers::conn::peer_session::PeerSession;
 
 type DefaultEndian = LittleEndian;
@@ -241,7 +247,10 @@ impl PeerManagerHeader {
         self.flags = flags.bits();
         self
     }
+}
 
+#[cfg(feature = "node")]
+impl PeerManagerHeader {
     pub(crate) fn liveness_probe_token(&self) -> Option<u8> {
         PeerManagerHeaderFlags::from_bits(self.flags)
             .unwrap()
@@ -279,7 +288,9 @@ impl PeerManagerHeader {
         self.flags = flags.bits();
         self.reserved = token;
     }
+}
 
+impl PeerManagerHeader {
     pub fn mark_kcp_src_modified(&mut self) -> &mut Self {
         assert_eq!(self.packet_type, PacketType::Data as u8);
         self.packet_type = PacketType::DataWithKcpSrcModified as u8;
@@ -379,7 +390,10 @@ impl CompressorAlgo {
     pub fn is_available(self) -> bool {
         match self {
             Self::None => true,
+            #[cfg(feature = "node")]
             Self::ZstdDefault => compressor::zstd_available(),
+            #[cfg(not(feature = "node"))]
+            Self::ZstdDefault => false,
             Self::Lzo => cfg!(feature = "lzo"),
         }
     }
@@ -566,28 +580,35 @@ impl ZCPacketType {
 pub struct ZCPacket {
     inner: BytesMut,
     packet_type: ZCPacketType,
+    #[cfg(feature = "node")]
     /// Local scheduling metadata; never serialized into a tunnel packet.
     pub(crate) flow_hash: Option<FlowHash>,
+    #[cfg(feature = "node")]
     /// Remaining RPC fragments, kept together only until the connection writer.
     /// Box the Vec header so ordinary packets only carry one extra pointer.
     #[allow(clippy::box_collection)]
     batch: Option<Box<Vec<ZCPacket>>>,
+    #[cfg(feature = "node")]
     /// A locally selected relay session; encryption is deferred to the writer.
     pub(crate) peer_session: Option<std::sync::Arc<PeerSession>>,
 }
 
 impl std::fmt::Debug for ZCPacket {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ZCPacket")
+        let mut packet = f.debug_struct("ZCPacket");
+        packet
             .field("inner", &self.inner)
-            .field("packet_type", &self.packet_type)
+            .field("packet_type", &self.packet_type);
+        #[cfg(feature = "node")]
+        packet
             .field("flow_hash", &self.flow_hash)
             .field("batch", &self.batch)
-            .field("peer_session", &self.peer_session.is_some())
-            .finish()
+            .field("peer_session", &self.peer_session.is_some());
+        packet.finish()
     }
 }
 
+#[cfg(feature = "node")]
 impl ZCPacket {
     /// Keep a locally generated RPC in one queue entry without changing its wire format.
     pub(crate) fn batch(mut packets: Vec<Self>) -> Self {
@@ -648,6 +669,13 @@ impl ZCPacket {
         });
         result
     }
+}
+
+impl ZCPacket {
+    #[cfg(not(feature = "node"))]
+    fn for_each_packet_mut(&mut self, mut f: impl FnMut(&mut Self)) {
+        f(self);
+    }
 
     fn bytes_from_offset(&self, offset: usize) -> Option<&[u8]> {
         self.inner.get(offset..)
@@ -661,8 +689,11 @@ impl ZCPacket {
         Self {
             inner: BytesMut::new(),
             packet_type: ZCPacketType::NIC,
+            #[cfg(feature = "node")]
             flow_hash: None,
+            #[cfg(feature = "node")]
             batch: None,
+            #[cfg(feature = "node")]
             peer_session: None,
         }
     }
@@ -671,8 +702,11 @@ impl ZCPacket {
         Self {
             inner: buf,
             packet_type,
+            #[cfg(feature = "node")]
             flow_hash: None,
+            #[cfg(feature = "node")]
             batch: None,
+            #[cfg(feature = "node")]
             peer_session: None,
         }
     }
@@ -695,6 +729,7 @@ impl ZCPacket {
         ret
     }
 
+    #[cfg(feature = "node")]
     pub fn new_for_foreign_network(
         network_name: &String,
         dst_peer_id: u32,
@@ -906,11 +941,11 @@ impl ZCPacket {
             let mut buf = BytesMut::with_capacity(new_pm_offset + tunnel_payload.len());
             unsafe { buf.set_len(new_pm_offset) };
             buf.extend_from_slice(tunnel_payload);
-            let mut packet = Self::new_from_buf(buf, target_packet_type);
-            packet.flow_hash = self.flow_hash;
-            packet.batch = self.batch.take();
-            packet.peer_session = self.peer_session.take();
-            return packet;
+            return Self {
+                inner: buf,
+                packet_type: target_packet_type,
+                ..self
+            };
         }
 
         self.inner.advance(new_offset);
@@ -919,6 +954,7 @@ impl ZCPacket {
     }
 
     pub fn into_bytes(self) -> Bytes {
+        #[cfg(feature = "node")]
         debug_assert!(
             self.batch.is_none(),
             "expand RPC batch before serialization"
@@ -974,6 +1010,7 @@ impl ZCPacket {
         Some((peer_manager_header, payload_len))
     }
 
+    #[cfg(feature = "node")]
     pub fn foreign_network_packet(mut self) -> Self {
         let batch = self.batch.take();
         let hdr = self.foreign_network_hdr().unwrap();
@@ -1033,7 +1070,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "aes-gcm")]
+    #[cfg(all(feature = "node", feature = "aes-gcm"))]
     #[test]
     fn rpc_batch_foreign_wrapping_preserves_each_wire_packet() {
         let packets: Vec<_> = (0u32..207)

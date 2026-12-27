@@ -123,6 +123,22 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     ensure_protoc_for_windows();
 
+    if cfg!(feature = "transport") && !cfg!(feature = "core") {
+        println!("cargo:rerun-if-changed=proto");
+        let mut config = prost_build::Config::new();
+        let mut descriptors = config
+            .skip_source_info()
+            .load_fds(&["proto/common.proto"], &["proto/"])?;
+        descriptors.file.retain(|file| file.package() == "common");
+        for file in &mut descriptors.file {
+            file.message_type
+                .retain(|message| matches!(message.name(), "Url" | "TunnelInfo"));
+            file.enum_type.retain(|ty| ty.name() == "CompressionAlgoPb");
+        }
+        config.compile_fds(descriptors)?;
+        return Ok(());
+    }
+
     let proto_files_reflect = ["proto/peer_rpc.proto", "proto/common.proto"];
 
     let proto_files = [

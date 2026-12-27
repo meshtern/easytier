@@ -17,16 +17,27 @@ pub use crate::socket::IpVersion;
 
 pub mod buf;
 pub(crate) mod encrypt;
+#[cfg(not(feature = "node"))]
+pub use encrypt::{Encryptor, NullCipher, create_encryptor, derive_key_128, derive_key_256};
+#[cfg(feature = "node")]
 pub mod filter;
 pub mod framed;
+#[cfg(feature = "node")]
 pub mod host_tunnel;
+#[cfg(feature = "node")]
 pub mod mpsc;
+#[cfg(feature = "node")]
 pub mod ring;
+#[cfg(feature = "node")]
 pub(crate) mod secure_datagram;
+#[cfg(feature = "node")]
 pub mod stats;
+#[cfg(feature = "node")]
 pub mod tcp;
 pub mod udp;
+#[cfg(feature = "node")]
 pub mod web_security;
+#[cfg(feature = "node")]
 pub mod wrapper;
 
 /// Reports whether the configured name resolves to the insecure XOR cipher.
@@ -66,6 +77,7 @@ pub enum TunnelError {
     TunError(String),
 }
 
+#[cfg(feature = "node")]
 impl From<TunnelError> for crate::proto::rpc_types::error::Error {
     fn from(value: TunnelError) -> Self {
         Self::TunnelError(value.to_string())

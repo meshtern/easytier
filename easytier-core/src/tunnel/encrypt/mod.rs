@@ -274,6 +274,7 @@ fn maybe_offload_aead(
     fallback
 }
 
+#[cfg(any(feature = "node", test))]
 pub(crate) fn validate_algorithm(algorithm: &str) -> Result<(), Error> {
     let parsed = algorithm
         .parse::<EncryptionAlgorithm>()

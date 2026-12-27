@@ -81,6 +81,7 @@ full = [
     "json-rpc",
 ]
 api = ["core"]
+transport = ["dep:prost"]
 core = [
     "dep:optionize",
     "dep:anyhow",
