@@ -154,6 +154,7 @@ async fn drain_session_payloads(mut rings: UdpSessionRingParts) -> usize {
 #[tokio::test]
 async fn lossy_udp_session_enqueue_preserves_reserved_capacity() {
     const RING_RESERVED_CAPACITY: usize = 4;
+    assert_eq!(UDP_SESSION_RECV_QUEUE_CAPACITY, 1024);
 
     let rings = create_udp_session_rings();
     for _ in 0..UDP_SESSION_RECV_QUEUE_CAPACITY {
@@ -381,6 +382,7 @@ async fn udp_session_listener_reports_bound_local_addr_before_accept() {
 }
 
 struct MockVirtualUdpSocket {
+    blocked_source: Option<SocketAddr>,
     local_addr: SocketAddr,
     incoming: Mutex<VecDeque<(Vec<u8>, SocketAddr)>>,
     incoming_dst_ips: Mutex<VecDeque<Option<IpAddr>>>,
@@ -396,6 +398,7 @@ impl MockVirtualUdpSocket {
     fn new(local_addr: SocketAddr, incoming: Vec<(Vec<u8>, SocketAddr)>) -> Self {
         Self {
             local_addr,
+            blocked_source: None,
             incoming: Mutex::new(incoming.into()),
             incoming_dst_ips: Mutex::new(VecDeque::new()),
             incoming_notify: tokio::sync::Notify::new(),
@@ -438,6 +441,10 @@ impl MockVirtualUdpSocket {
 
 #[async_trait]
 impl VirtualUdpSocket for MockVirtualUdpSocket {
+    fn allows_session_source(&self, remote: SocketAddr) -> bool {
+        self.blocked_source != Some(remote)
+    }
+
     fn local_addr(&self) -> io::Result<SocketAddr> {
         Ok(self.local_addr)
     }
@@ -906,6 +913,20 @@ where
     .unwrap()
 }
 
+#[test]
+fn raw_wireguard_classification_preserves_message_lengths() {
+    for (kind, len) in [(1u32, 148), (2, 92), (3, 64), (4, 32)] {
+        let mut datagram = vec![0; len];
+        datagram[..4].copy_from_slice(&kind.to_le_bytes());
+        assert!(matches!(
+            UdpPacketType::from_wireguard_datagram(&datagram),
+            Some(UdpPacketType::WireGuard)
+        ));
+        datagram.pop();
+        assert!(UdpPacketType::from_wireguard_datagram(&datagram).is_none());
+    }
+}
+
 fn wireguard_transport_packet(payload: &[u8]) -> Vec<u8> {
     let mut packet = vec![0; 32.max(4 + payload.len())];
     packet[..4].copy_from_slice(&4u32.to_le_bytes());
@@ -931,6 +952,34 @@ fn wireguard_packet_with_easy_tier_data_header(payload: &[u8]) -> Vec<u8> {
     packet[6..8].copy_from_slice(&(payload_len as u16).to_le_bytes());
     packet[UDP_TUNNEL_HEADER_SIZE..UDP_TUNNEL_HEADER_SIZE + payload.len()].copy_from_slice(payload);
     packet
+}
+
+#[tokio::test]
+async fn managed_source_filter_precedes_mux_and_wireguard_session_allocation() {
+    let blocked = SocketAddr::from(([127, 0, 0, 1], 12001));
+    let allowed = SocketAddr::from(([127, 0, 0, 1], 12002));
+    let mut socket = MockVirtualUdpSocket::new_waiting(SocketAddr::from(([127, 0, 0, 1], 12000)));
+    socket.blocked_source = Some(blocked);
+    let socket = Arc::new(socket);
+    let layer = UdpSessionLayer::new(socket.clone());
+    layer
+        .enable_classified_accept(UdpSessionProtocol::WireGuard)
+        .unwrap();
+    let syn = new_syn_packet(1, 2).into_bytes().to_vec();
+    socket.push_incoming(syn.clone(), blocked, None);
+    socket.push_incoming(wireguard_transport_packet(b"denied"), blocked, None);
+    socket.push_incoming(syn, allowed, None);
+
+    // The allowed SYN follows both rejected packets in the same receive loop.
+    let session = tokio::time::timeout(Duration::from_secs(1), layer.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.peer_addr().unwrap(), allowed);
+    assert_eq!(layer.active_session_count(), 1);
+    assert_eq!(layer.active_classified_session_count(), 0);
+    assert_eq!(socket.sent().len(), 1);
+    assert_eq!(socket.sent()[0].1, allowed);
 }
 
 #[tokio::test]

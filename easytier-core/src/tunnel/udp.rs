@@ -10,7 +10,6 @@ use tokio::sync::watch;
 
 use crate::{
     packet::{UDP_TUNNEL_HEADER_SIZE, UdpPacketType, ZCPacket, ZCPacketType},
-    proto::common::TunnelInfo,
     socket::{
         ring::{RingSocketError, RingSocketReceiver, RingSocketSendError, RingSocketSender},
         udp::{
@@ -20,6 +19,7 @@ use crate::{
     },
     tunnel::{SinkError, SinkItem, SplitTunnel, StreamItem, Tunnel, TunnelError},
 };
+use easytier_proto::common::TunnelInfo;
 
 fn zcpacket_from_udp_session_payload(payload: &[u8]) -> Result<ZCPacket, TunnelError> {
     let payload_len = u16::try_from(payload.len())

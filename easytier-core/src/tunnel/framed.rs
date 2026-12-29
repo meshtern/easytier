@@ -356,10 +356,34 @@ where
 
 #[cfg(test)]
 mod tests {
-    use futures::{FutureExt, StreamExt};
+    use futures::{FutureExt, SinkExt, StreamExt};
     use tokio::io::AsyncWriteExt;
 
     use super::*;
+
+    #[tokio::test]
+    async fn framed_writer_and_reader_round_trip_across_partial_writes() {
+        let (tx, rx) = tokio::io::duplex(7);
+        let mut writer = FramedWriter::new(tx);
+        let mut reader = FramedReader::new(rx, TCP_MTU_BYTES);
+        let send = async {
+            for payload in [b"first".as_slice(), b"second"] {
+                let mut packet = ZCPacket::new_with_payload(payload);
+                packet.fill_peer_manager_hdr(1, 2, 1);
+                writer.send(packet).await.unwrap();
+            }
+            writer.close().await.unwrap();
+        };
+        let receive = async {
+            for payload in [b"first".as_slice(), b"second"] {
+                let packet = reader.next().await.unwrap().unwrap();
+                assert_eq!(packet.payload(), payload);
+                assert_eq!(packet.get_dst_peer_id(), Some(2));
+            }
+            assert!(reader.next().await.is_none());
+        };
+        tokio::join!(send, receive);
+    }
 
     #[tokio::test]
     async fn fragmented_max_frame_followed_by_small_frame() {

@@ -1,18 +1,7 @@
-#[cfg(feature = "node")]
-pub(crate) mod compressor;
-#[cfg(feature = "node")]
-pub(crate) mod flow;
 mod hole_punch;
-#[cfg(feature = "node")]
-pub(crate) mod ip;
 pub mod stun;
 
-#[cfg(feature = "node")]
-pub(crate) use flow::FlowHash;
-#[cfg(feature = "node")]
-pub use flow::FlowKey;
-
-#[cfg(any(feature = "node", test))]
+#[cfg(test)]
 pub(crate) use hole_punch::hole_punch_packet_tid;
 pub(crate) use hole_punch::{HOLE_PUNCH_PACKET_BODY_LEN, new_hole_punch_packet};
 
@@ -24,9 +13,6 @@ use zerocopy::AsBytes;
 use zerocopy::FromBytes;
 use zerocopy::FromZeroes;
 use zerocopy::byteorder::*;
-
-#[cfg(feature = "node")]
-use crate::peers::conn::peer_session::PeerSession;
 
 type DefaultEndian = LittleEndian;
 
@@ -51,10 +37,22 @@ pub enum UdpPacketType {
     Data = 3,
     Fin = 4,
     HolePunch = 5,
-    V4HolePunch = 6, // when receiving v4 hole punch packet, the packet contains a socket addr of other peer, we
-    // will send a hole punch packet to that peer. we only accept this packet from loopback interface.
-    V6HolePunch = 7, // when receiving v6 hole punch packet, the packet contains a socket addr of other peer, we
-                     // will send a hole punch packet to that peer. we only accept this packet from lookback interface.
+    /// Loopback requests to send a hole-punch packet to a peer.
+    V4HolePunch = 6,
+    V6HolePunch = 7,
+    /// Local classification only. WireGuard datagrams have no EasyTier UDP header.
+    WireGuard = 255,
+}
+
+impl UdpPacketType {
+    /// Recognize raw WireGuard message shapes after checking for a registered mux session.
+    pub fn from_wireguard_datagram(data: &[u8]) -> Option<Self> {
+        let kind = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+        match (kind, data.len()) {
+            (1, 148) | (2, 92) | (3, 64) | (4, 32..) => Some(Self::WireGuard),
+            _ => None,
+        }
+    }
 }
 
 #[repr(C, packed)]
@@ -249,47 +247,6 @@ impl PeerManagerHeader {
     }
 }
 
-#[cfg(feature = "node")]
-impl PeerManagerHeader {
-    pub(crate) fn liveness_probe_token(&self) -> Option<u8> {
-        PeerManagerHeaderFlags::from_bits(self.flags)
-            .unwrap()
-            .contains(PeerManagerHeaderFlags::LIVENESS_PROBE)
-            .then_some(self.reserved)
-    }
-
-    pub(crate) fn liveness_echo_token(&self) -> Option<u8> {
-        PeerManagerHeaderFlags::from_bits(self.flags)
-            .unwrap()
-            .contains(PeerManagerHeaderFlags::LIVENESS_ECHO)
-            .then_some(self.reserved)
-    }
-
-    pub(crate) fn set_liveness_probe(&mut self, token: u8) {
-        self.set_liveness_marker(PeerManagerHeaderFlags::LIVENESS_PROBE, token);
-    }
-
-    pub(crate) fn set_liveness_echo(&mut self, token: u8) {
-        self.set_liveness_marker(PeerManagerHeaderFlags::LIVENESS_ECHO, token);
-    }
-
-    pub(crate) fn clear_liveness_marker(&mut self) {
-        let mut flags = PeerManagerHeaderFlags::from_bits(self.flags).unwrap();
-        flags
-            .remove(PeerManagerHeaderFlags::LIVENESS_PROBE | PeerManagerHeaderFlags::LIVENESS_ECHO);
-        self.flags = flags.bits();
-        self.reserved = 0;
-    }
-
-    fn set_liveness_marker(&mut self, marker: PeerManagerHeaderFlags, token: u8) {
-        self.clear_liveness_marker();
-        let mut flags = PeerManagerHeaderFlags::from_bits(self.flags).unwrap();
-        flags.insert(marker);
-        self.flags = flags.bits();
-        self.reserved = token;
-    }
-}
-
 impl PeerManagerHeader {
     pub fn mark_kcp_src_modified(&mut self) -> &mut Self {
         assert_eq!(self.packet_type, PacketType::Data as u8);
@@ -388,14 +345,7 @@ pub enum CompressorAlgo {
 
 impl CompressorAlgo {
     pub fn is_available(self) -> bool {
-        match self {
-            Self::None => true,
-            #[cfg(feature = "node")]
-            Self::ZstdDefault => compressor::zstd_available(),
-            #[cfg(not(feature = "node"))]
-            Self::ZstdDefault => false,
-            Self::Lzo => cfg!(feature = "lzo"),
-        }
+        matches!(self, Self::None)
     }
 
     pub fn ensure_available(self) -> Result<(), CompressionUnavailableError> {
@@ -576,107 +526,13 @@ impl ZCPacketType {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ZCPacket {
     inner: BytesMut,
     packet_type: ZCPacketType,
-    #[cfg(feature = "node")]
-    /// Local scheduling metadata; never serialized into a tunnel packet.
-    pub(crate) flow_hash: Option<FlowHash>,
-    #[cfg(feature = "node")]
-    /// Remaining RPC fragments, kept together only until the connection writer.
-    /// Box the Vec header so ordinary packets only carry one extra pointer.
-    #[allow(clippy::box_collection)]
-    batch: Option<Box<Vec<ZCPacket>>>,
-    #[cfg(feature = "node")]
-    /// A locally selected relay session; encryption is deferred to the writer.
-    pub(crate) peer_session: Option<std::sync::Arc<PeerSession>>,
-}
-
-impl std::fmt::Debug for ZCPacket {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut packet = f.debug_struct("ZCPacket");
-        packet
-            .field("inner", &self.inner)
-            .field("packet_type", &self.packet_type);
-        #[cfg(feature = "node")]
-        packet
-            .field("flow_hash", &self.flow_hash)
-            .field("batch", &self.batch)
-            .field("peer_session", &self.peer_session.is_some());
-        packet.finish()
-    }
-}
-
-#[cfg(feature = "node")]
-impl ZCPacket {
-    /// Keep a locally generated RPC in one queue entry without changing its wire format.
-    pub(crate) fn batch(mut packets: Vec<Self>) -> Self {
-        let mut first = packets.remove(0);
-        debug_assert!(first.batch.is_none());
-        if !packets.is_empty() {
-            debug_assert!(packets.iter().all(|packet| packet.batch.is_none()));
-            first.batch = Some(Box::new(packets));
-        }
-        first
-    }
-
-    pub(crate) fn into_batch(mut self) -> impl Iterator<Item = Self> {
-        let rest = self.batch.take().map(|rest| *rest).unwrap_or_default();
-        std::iter::once(self).chain(rest)
-    }
-
-    pub(crate) fn take_batch(&mut self) -> std::vec::IntoIter<Self> {
-        self.batch
-            .take()
-            .map(|rest| *rest)
-            .unwrap_or_default()
-            .into_iter()
-    }
-
-    pub(crate) fn batch_len(&self) -> usize {
-        1 + self.batch.as_ref().map_or(0, |rest| rest.len())
-    }
-
-    pub(crate) fn batch_buf_len(&self) -> usize {
-        self.buf_len()
-            + self
-                .batch
-                .as_ref()
-                .map_or(0, |rest| rest.iter().map(ZCPacket::buf_len).sum::<usize>())
-    }
-
-    pub(crate) fn for_each_packet_mut(&mut self, mut f: impl FnMut(&mut Self)) {
-        let mut rest = self.batch.take();
-        f(self);
-        if let Some(rest) = &mut rest {
-            for packet in rest.iter_mut() {
-                f(packet);
-            }
-        }
-        self.batch = rest;
-    }
-
-    pub(crate) fn try_for_each_packet_mut<E>(
-        &mut self,
-        mut f: impl FnMut(&mut Self) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let mut result = Ok(());
-        self.for_each_packet_mut(|packet| {
-            if result.is_ok() {
-                result = f(packet);
-            }
-        });
-        result
-    }
 }
 
 impl ZCPacket {
-    #[cfg(not(feature = "node"))]
-    fn for_each_packet_mut(&mut self, mut f: impl FnMut(&mut Self)) {
-        f(self);
-    }
-
     fn bytes_from_offset(&self, offset: usize) -> Option<&[u8]> {
         self.inner.get(offset..)
     }
@@ -689,12 +545,6 @@ impl ZCPacket {
         Self {
             inner: BytesMut::new(),
             packet_type: ZCPacketType::NIC,
-            #[cfg(feature = "node")]
-            flow_hash: None,
-            #[cfg(feature = "node")]
-            batch: None,
-            #[cfg(feature = "node")]
-            peer_session: None,
         }
     }
 
@@ -702,12 +552,6 @@ impl ZCPacket {
         Self {
             inner: buf,
             packet_type,
-            #[cfg(feature = "node")]
-            flow_hash: None,
-            #[cfg(feature = "node")]
-            batch: None,
-            #[cfg(feature = "node")]
-            peer_session: None,
         }
     }
 
@@ -715,8 +559,7 @@ impl ZCPacket {
         let mut ret = Self::new_nic_packet();
         let payload_off = ret.packet_type.get_packet_offsets().payload_offset;
         let total_len = payload_off + payload.len();
-        ret.inner.reserve(total_len);
-        unsafe { ret.inner.set_len(total_len) };
+        ret.inner.resize(total_len, 0);
         ret.mut_payload().copy_from_slice(payload);
         ret
     }
@@ -725,46 +568,7 @@ impl ZCPacket {
         let mut ret = Self::new_nic_packet();
         ret.inner.reserve(cap);
         let total_len = ret.packet_type.get_packet_offsets().payload_offset - packet_info_len;
-        unsafe { ret.inner.set_len(total_len) };
-        ret
-    }
-
-    #[cfg(feature = "node")]
-    pub fn new_for_foreign_network(
-        network_name: &String,
-        dst_peer_id: u32,
-        foreign_zc_packet: &ZCPacket,
-    ) -> Self {
-        let foreign_network_hdr = ForeignNetworkPacketHeader::new(dst_peer_id, network_name);
-        let total_payload_len =
-            foreign_network_hdr.get_header_len() + foreign_zc_packet.tunnel_payload().len();
-
-        let mut ret = Self::new_nic_packet();
-        let payload_off = ret.packet_type.get_packet_offsets().payload_offset;
-        ret.inner.reserve(payload_off + total_payload_len);
-        unsafe { ret.inner.set_len(payload_off + total_payload_len) };
-
-        let fixed_hdr_len = std::mem::size_of::<ForeignNetworkPacketHeader>();
-        ret.mut_payload()[..fixed_hdr_len].copy_from_slice(foreign_network_hdr.as_bytes());
-
-        let name_offset = foreign_network_hdr.network_name_offset.get() as usize;
-        let name_len = foreign_network_hdr.network_name_len.get() as usize;
-        ret.mut_payload()[name_offset..name_offset + name_len]
-            .copy_from_slice(network_name.as_bytes());
-
-        ret.mut_payload()[foreign_network_hdr.get_header_len()..]
-            .copy_from_slice(foreign_zc_packet.tunnel_payload());
-
-        ret.fill_peer_manager_hdr(0, 0, PacketType::ForeignNetworkPacket as u8);
-        ret.flow_hash = foreign_zc_packet.flow_hash;
-        ret.batch = foreign_zc_packet.batch.as_ref().map(|rest| {
-            Box::new(
-                rest.iter()
-                    .map(|packet| Self::new_for_foreign_network(network_name, dst_peer_id, packet))
-                    .collect(),
-            )
-        });
-
+        ret.inner.resize(total_len, 0);
         ret
     }
 
@@ -872,17 +676,15 @@ impl ZCPacket {
     }
 
     pub fn fill_peer_manager_hdr(&mut self, from_peer_id: u32, to_peer_id: u32, packet_type: u8) {
-        self.for_each_packet_mut(|packet| {
-            let payload_len = packet.payload_len();
-            let hdr = packet.mut_peer_manager_header().unwrap();
-            hdr.from_peer_id.set(from_peer_id);
-            hdr.to_peer_id.set(to_peer_id);
-            hdr.packet_type = packet_type;
-            hdr.flags = 0;
-            hdr.forward_counter = 1;
-            hdr.reserved = 0;
-            hdr.len.set(payload_len as u32);
-        });
+        let payload_len = self.payload_len();
+        let hdr = self.mut_peer_manager_header().unwrap();
+        hdr.from_peer_id.set(from_peer_id);
+        hdr.to_peer_id.set(to_peer_id);
+        hdr.packet_type = packet_type;
+        hdr.flags = 0;
+        hdr.forward_counter = 1;
+        hdr.reserved = 0;
+        hdr.len.set(payload_len as u32);
     }
 
     pub fn tunnel_payload(&self) -> &[u8] {
@@ -939,12 +741,11 @@ impl ZCPacket {
                 .get_packet_offsets()
                 .peer_manager_header_offset;
             let mut buf = BytesMut::with_capacity(new_pm_offset + tunnel_payload.len());
-            unsafe { buf.set_len(new_pm_offset) };
+            buf.resize(new_pm_offset, 0);
             buf.extend_from_slice(tunnel_payload);
             return Self {
                 inner: buf,
                 packet_type: target_packet_type,
-                ..self
             };
         }
 
@@ -954,11 +755,6 @@ impl ZCPacket {
     }
 
     pub fn into_bytes(self) -> Bytes {
-        #[cfg(feature = "node")]
-        debug_assert!(
-            self.batch.is_none(),
-            "expand RPC batch before serialization"
-        );
         self.inner.freeze()
     }
 
@@ -1010,31 +806,6 @@ impl ZCPacket {
         Some((peer_manager_header, payload_len))
     }
 
-    #[cfg(feature = "node")]
-    pub fn foreign_network_packet(mut self) -> Self {
-        let batch = self.batch.take();
-        let hdr = self.foreign_network_hdr().unwrap();
-        let foreign_hdr_len = hdr.get_header_len();
-
-        let mut packet = Self::new_from_buf(
-            {
-                self.inner.advance(foreign_hdr_len + self.payload_offset());
-                self.inner
-            },
-            ZCPacketType::DummyTunnel,
-        );
-        packet.flow_hash = self.flow_hash;
-        packet.batch = batch.map(|rest| {
-            Box::new(
-                (*rest)
-                    .into_iter()
-                    .map(Self::foreign_network_packet)
-                    .collect(),
-            )
-        });
-        packet
-    }
-
     pub fn get_src_peer_id(&self) -> Option<u32> {
         self.peer_manager_header().map(|hdr| hdr.from_peer_id.get())
     }
@@ -1048,17 +819,6 @@ impl ZCPacket {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "proxy-packet")]
-    impl PeerManagerHeader {
-        pub(crate) fn is_kcp_src_modified(&self) -> bool {
-            self.packet_type == PacketType::DataWithKcpSrcModified as u8
-        }
-
-        pub(crate) fn is_quic_src_modified(&self) -> bool {
-            self.packet_type == PacketType::DataWithQuicSrcModified as u8
-        }
-    }
-
     impl ZCPacket {
         fn tcp_tunnel_header(&self) -> Option<&TCPTunnelHeader> {
             let offset = self
@@ -1068,52 +828,6 @@ mod tests {
             let bytes = self.bytes_from_offset(offset)?;
             TCPTunnelHeader::ref_from_prefix(bytes)
         }
-    }
-
-    #[cfg(all(feature = "node", feature = "aes-gcm"))]
-    #[test]
-    fn rpc_batch_foreign_wrapping_preserves_each_wire_packet() {
-        let packets: Vec<_> = (0u32..207)
-            .map(|index| {
-                let mut packet = ZCPacket::new_with_payload(&index.to_le_bytes());
-                packet.fill_peer_manager_hdr(1, 2, PacketType::RpcReq as u8);
-                packet
-            })
-            .collect();
-        let expected: Vec<_> = packets
-            .iter()
-            .map(|packet| packet.tunnel_payload().to_vec())
-            .collect();
-        let mut batch = ZCPacket::batch(packets);
-        let encryptor = crate::tunnel::encrypt::create_encryptor("aes-gcm", [1; 16], [2; 32]);
-        batch
-            .try_for_each_packet_mut(|packet| encryptor.encrypt(packet))
-            .unwrap();
-        let mut wrapped = ZCPacket::new_for_foreign_network(&"foreign".to_owned(), 2, &batch);
-        wrapped.fill_peer_manager_hdr(10, 20, PacketType::ForeignNetworkPacket as u8);
-        assert_eq!(wrapped.batch_len(), 207);
-        for packet in wrapped.clone().into_batch() {
-            let header = packet.peer_manager_header().unwrap();
-            assert_eq!(header.from_peer_id.get(), 10);
-            assert_eq!(header.to_peer_id.get(), 20);
-            assert_eq!(
-                packet.foreign_network_inner_packet_type(),
-                Some(PacketType::RpcReq as u8)
-            );
-        }
-        let restored: Vec<_> = wrapped
-            .foreign_network_packet()
-            .into_batch()
-            .map(|mut packet| {
-                assert!(packet.peer_manager_header().unwrap().is_encrypted());
-                encryptor.decrypt(&mut packet).unwrap();
-                packet
-                    .convert_type(ZCPacketType::TCP)
-                    .tunnel_payload()
-                    .to_vec()
-            })
-            .collect();
-        assert_eq!(restored, expected);
     }
 
     #[test]
@@ -1203,10 +917,9 @@ mod tests {
             Some(CompressorAlgo::Lzo),
             CompressorTail { algo: 2 }.get_algo()
         );
-        assert_eq!(CompressorAlgo::Lzo.is_available(), cfg!(feature = "lzo"));
+        assert!(!CompressorAlgo::Lzo.is_available());
     }
 
-    #[cfg(not(feature = "zstd"))]
     #[test]
     fn reports_zstd_as_unavailable_without_changing_vocabulary() {
         assert!(!CompressorAlgo::ZstdDefault.is_available());
@@ -1214,11 +927,5 @@ mod tests {
             CompressorAlgo::ZstdDefault.ensure_available().unwrap_err(),
             CompressionUnavailableError(CompressorAlgo::ZstdDefault)
         );
-    }
-
-    #[cfg(feature = "zstd")]
-    #[test]
-    fn reports_zstd_as_available_when_compiled() {
-        assert!(CompressorAlgo::ZstdDefault.is_available());
     }
 }

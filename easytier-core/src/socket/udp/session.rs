@@ -15,10 +15,10 @@ use tokio::{
 };
 
 use crate::{
-    foundation::time::{Duration, Instant},
     packet::{UdpPacketType, ZCPacket, ZCPacketType},
     socket::ring::{RingSocket, RingSocketReceiver, RingSocketSendError, RingSocketSender},
 };
+use tokio::time::{Duration, Instant};
 
 use super::{
     MAX_UDP_SESSION_DATAGRAM_SIZE, UDP_SESSION_QUEUE_CAPACITY, UDP_SESSION_RECV_QUEUE_CAPACITY,
