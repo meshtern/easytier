@@ -1,44 +1,68 @@
-#[cfg(feature = "core")]
-pub mod rpc_types;
-
-#[cfg(feature = "core")]
-pub mod acl;
-#[cfg(feature = "api")]
-pub mod api;
-#[cfg(feature = "core")]
-pub mod common;
-#[cfg(all(feature = "transport", not(feature = "core")))]
+//! Wire-compatible subset of EasyTier's common.proto.
+#[cfg(feature = "transport")]
 pub mod common {
-    include!(concat!(env!("OUT_DIR"), "/common.rs"));
-}
-#[cfg(feature = "core")]
-pub mod core_config;
-#[cfg(feature = "core")]
-pub mod core_peer;
-#[cfg(feature = "core")]
-pub mod error;
-#[cfg(all(feature = "api", feature = "magic-dns"))]
-pub mod magic_dns;
-#[cfg(feature = "core")]
-pub mod peer_rpc;
-#[cfg(feature = "api")]
-pub mod tests;
-#[cfg(feature = "core")]
-pub mod utils;
-#[cfg(feature = "api")]
-pub mod web;
+    #[derive(Clone, PartialEq, Eq, Hash, prost::Message)]
+    pub struct Url {
+        #[prost(string, tag = "1")]
+        pub url: String,
+    }
 
-#[cfg(feature = "core")]
-pub use utils::{CollectionExt, MessageModel, RepeatedMessageModel};
+    #[derive(Clone, PartialEq, Eq, Hash, prost::Message)]
+    pub struct TunnelInfo {
+        #[prost(string, tag = "1")]
+        pub tunnel_type: String,
+        #[prost(message, optional, tag = "2")]
+        pub local_addr: Option<Url>,
+        #[prost(message, optional, tag = "3")]
+        pub remote_addr: Option<Url>,
+        #[prost(message, optional, tag = "4")]
+        pub resolved_remote_addr: Option<Url>,
+    }
 
-#[cfg(any(feature = "core", not(feature = "transport")))]
-pub const DESCRIPTOR_POOL_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/file_descriptor_set.bin"));
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+    #[repr(i32)]
+    pub enum CompressionAlgoPb {
+        Invalid = 0,
+        None = 1,
+        Zstd = 2,
+        Lzo = 3,
+    }
 
-#[cfg(any(feature = "core", not(feature = "transport")))]
-pub const ALL_DESCRIPTOR_BYTES: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/descriptors.bin"));
+    impl CompressionAlgoPb {
+        pub const fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Invalid => "Invalid",
+                Self::None => "None",
+                Self::Zstd => "Zstd",
+                Self::Lzo => "Lzo",
+            }
+        }
 
-pub mod proto {
-    pub use crate::*;
+        pub fn from_str_name(value: &str) -> Option<Self> {
+            [Self::Invalid, Self::None, Self::Zstd, Self::Lzo]
+                .into_iter()
+                .find(|algo| algo.as_str_name() == value)
+        }
+    }
+
+    #[test]
+    fn common_proto_wire_tags() {
+        use prost::Message;
+        let url = |value: &str| Some(Url { url: value.into() });
+        let info = TunnelInfo {
+            tunnel_type: "udp".into(),
+            local_addr: url("a"),
+            remote_addr: url("b"),
+            resolved_remote_addr: url("c"),
+        };
+        let bytes = b"\x0a\x03udp\x12\x03\x0a\x01a\x1a\x03\x0a\x01b\x22\x03\x0a\x01c";
+        assert_eq!(info.encode_to_vec(), bytes);
+        assert_eq!(TunnelInfo::decode(bytes.as_slice()).unwrap(), info);
+        for (value, name) in ["Invalid", "None", "Zstd", "Lzo"].into_iter().enumerate() {
+            assert_eq!(
+                CompressionAlgoPb::from_str_name(name).unwrap() as usize,
+                value
+            );
+        }
+    }
 }
