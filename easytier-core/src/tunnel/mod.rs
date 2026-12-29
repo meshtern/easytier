@@ -1,33 +1,17 @@
-//! Shared tunnel contract and per-transport tunnel implementations.
-//!
-//! This root file declares the shared tunnel contract: [`TunnelError`], the
-//! [`Tunnel`] trait, and the [`ZCPacket`] stream/sink aliases that tunnels
-//! carry. The sibling files in this directory hold the per-transport tunnel
-//! implementations (TCP, UDP, ring, mpsc), the filters and wrappers layered
-//! on top of them, and the packet encryption primitives (`encrypt`,
-//! `secure_datagram`) shared by tunnels and peer sessions.
-
+//! Shared tunnel contract, stream framing and packet encryption.
 use std::{fmt::Debug, pin::Pin};
 
-use futures::{Sink, Stream};
-
-use crate::{foundation::time::error::Elapsed, packet::ZCPacket, proto::common::TunnelInfo};
-
+use crate::packet::ZCPacket;
 pub use crate::socket::IpVersion;
+use easytier_proto::common::TunnelInfo;
+use futures::{Sink, Stream};
+use tokio::time::error::Elapsed;
 
 pub mod buf;
-pub(crate) mod encrypt;
-pub mod filter;
+mod encrypt;
+pub use encrypt::{Encryptor, NullCipher, create_encryptor, derive_key_128, derive_key_256};
 pub mod framed;
-pub mod host_tunnel;
-pub mod mpsc;
-pub mod ring;
-pub(crate) mod secure_datagram;
-pub mod stats;
-pub mod tcp;
 pub mod udp;
-pub mod web_security;
-pub mod wrapper;
 
 /// Reports whether the configured name resolves to the insecure XOR cipher.
 pub fn effective_encryption_uses_xor(algorithm: &str) -> bool {
@@ -64,12 +48,6 @@ pub enum TunnelError {
     ProtocolError(String),
     #[error("tunnel error: {0}")]
     TunError(String),
-}
-
-impl From<TunnelError> for crate::proto::rpc_types::error::Error {
-    fn from(value: TunnelError) -> Self {
-        Self::TunnelError(value.to_string())
-    }
 }
 
 pub type StreamT = ZCPacket;

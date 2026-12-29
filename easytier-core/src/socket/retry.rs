@@ -3,7 +3,7 @@
 use super::SocketListener;
 
 pub async fn wait() {
-    crate::foundation::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 }
 
 /// For owners whose listener can be restarted in place after an accept error.

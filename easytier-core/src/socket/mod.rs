@@ -1,13 +1,7 @@
-//! Core-visible socket primitives.
-//!
-//! This Module is below [`crate::tunnel`]. Sockets represent established or
-//! bindable communication endpoints; tunnels are produced later by runtime
-//! upgraders and can be handed to peers. Host capability seams (DNS, packet
-//! egress, environment facts, and the WASI mechanism backend) live in
-//! [`crate::host`].
-
+//! Socket primitives shared by the transport protocols.
 pub mod retry;
 pub mod ring;
+mod stun;
 pub mod tcp;
 pub mod udp;
 

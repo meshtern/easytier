@@ -216,28 +216,13 @@ pub(super) enum EasyTierUdpDatagramInspectError {
 }
 
 pub(super) fn classify_session_udp_datagram(data: &[u8]) -> UdpSessionPacketKind {
-    if is_wireguard_packet(data) {
-        UdpSessionPacketKind::Classified(UdpSessionProtocol::WireGuard)
-    } else if is_quic_packet(data) {
-        UdpSessionPacketKind::Classified(UdpSessionProtocol::Quic)
-    } else {
-        UdpSessionPacketKind::Unknown
+    if let Some(UdpPacketType::WireGuard) = UdpPacketType::from_wireguard_datagram(data) {
+        return UdpSessionPacketKind::Classified(UdpSessionProtocol::WireGuard);
     }
-}
-
-fn is_wireguard_packet(data: &[u8]) -> bool {
-    if data.len() < 4 {
-        return false;
+    if is_quic_packet(data) {
+        return UdpSessionPacketKind::Classified(UdpSessionProtocol::Quic);
     }
-
-    let msg_type = u32::from_le_bytes(data[..4].try_into().unwrap());
-    match msg_type {
-        1 => data.len() == 148,
-        2 => data.len() == 92,
-        3 => data.len() == 64,
-        4 => data.len() >= 32,
-        _ => false,
-    }
+    UdpSessionPacketKind::Unknown
 }
 
 fn parse_quic_varint(data: &[u8]) -> Option<(u64, usize)> {

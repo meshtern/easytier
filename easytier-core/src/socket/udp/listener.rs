@@ -188,7 +188,7 @@ where
     }
 }
 
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(test)]
 mod test_utils {
     use super::*;
 
